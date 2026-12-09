@@ -17,6 +17,7 @@
 #include <libc_shim.h>
 #include <stdexcept>
 #include <cstring>
+#include <cstdint>
 #if defined(__APPLE__) && defined(__aarch64__)
 #include <libkern/OSCacheControl.h>
 #include <pthread.h>
@@ -356,7 +357,7 @@ bool createModHandleNoVoid(const std::shared_ptr<jnivm::Method>& method, char ty
         case 'F':
             method->nativehandle = std::make_shared<ModHandle<isStatic, isGetter, isSetter, jfloat>>(cbk);
             break;
-        case 'D':   
+	case 'D':   
             method->nativehandle = std::make_shared<ModHandle<isStatic, isGetter, isSetter, jdouble>>(cbk);
             break;
         case 'L':
@@ -549,6 +550,33 @@ void MinecraftUtils::setupApi() {
 }
 
 std::unordered_map<std::string, MinecraftUtils::HookEntry> MinecraftUtils::preinitHooks;
+
+static void fixBrokenScopeObject(void* handle) {
+    // Workaround for Minecraft 1.26.70.3
+    // A static profiling scope object in RW data ships garbage from +0x8 on
+    // and nothing constructs it the consumer then dereferences [obj + 0x10] and crashes (x86_64 0x9d8e580)
+    // works by zeroing with +0x8 and +0xc = 4, zeroing only +0x10 is not enough as +0x8 is used as an array index
+    if(!MinecraftVersion::isExactly(1, 26, 70, 3))
+        return;
+#if defined(__aarch64__)
+    constexpr size_t OBJECT_OFFSET = 0x140f0a50;
+#elif defined(__x86_64__)
+    constexpr size_t OBJECT_OFFSET = 0x18774360;
+#else
+    return;
+#endif
+    constexpr size_t OBJECT_SIZE = 0x38;
+    constexpr uint32_t EXPECTED_COUNTER = 4;
+    auto addr = reinterpret_cast<uint8_t*>(linker::get_library_base(handle) + OBJECT_OFFSET);
+    uintptr_t container;
+    std::memcpy(&container, addr + 0x10, sizeof(container));
+    uint16_t top = container >> 48;
+    if(top == 0 || top == 0xffff)
+        return;
+    std::memset(addr, 0, OBJECT_SIZE);
+    std::memcpy(addr + 0x8, &EXPECTED_COUNTER, sizeof(EXPECTED_COUNTER));
+    std::memcpy(addr + 0xc, &EXPECTED_COUNTER, sizeof(EXPECTED_COUNTER));
+}
 
 void* MinecraftUtils::loadMinecraftLib(void* showMousePointerCallback, void* hideMousePointerCallback, void* fullscreenCallback, void* closeCallback, std::vector<mcpelauncher_hook_t> hooks) {
     auto libcxx = linker::dlopen("libc++_shared.so", 0);
@@ -914,7 +942,7 @@ void* MinecraftUtils::loadMinecraftLib(void* showMousePointerCallback, void* hid
             "sqlite3_bind_zeroblob",
             "sqlite3_bind_pointer",
             "sqlite3_bind_zeroblob64"};
-        
+
         if(sqlite3) {
             for(auto&& sym : sqlite3_symbols) {
                 auto addr = linker::dlsym(sqlite3, sym);
@@ -961,6 +989,7 @@ void* MinecraftUtils::loadMinecraftLib(void* showMousePointerCallback, void* hid
                 }
             }
         }
+        fixBrokenScopeObject(handle);
         HookManager::instance.addLibrary(handle);
     }
     return handle;
