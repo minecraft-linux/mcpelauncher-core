@@ -562,9 +562,8 @@ static void fixBrokenScopeObject(void* handle) {
     constexpr size_t OBJECT_OFFSET = 0x140f0a50;
 #elif defined(__x86_64__)
     constexpr size_t OBJECT_OFFSET = 0x18774360;
-#else
-    return;
 #endif
+#if defined(__aarch64__) || defined(__x86_64__)
     constexpr size_t OBJECT_SIZE = 0x38;
     constexpr uint32_t EXPECTED_COUNTER = 4;
     auto addr = reinterpret_cast<uint8_t*>(linker::get_library_base(handle) + OBJECT_OFFSET);
@@ -576,6 +575,7 @@ static void fixBrokenScopeObject(void* handle) {
     std::memset(addr, 0, OBJECT_SIZE);
     std::memcpy(addr + 0x8, &EXPECTED_COUNTER, sizeof(EXPECTED_COUNTER));
     std::memcpy(addr + 0xc, &EXPECTED_COUNTER, sizeof(EXPECTED_COUNTER));
+#endif
 }
 
 void* MinecraftUtils::loadMinecraftLib(void* showMousePointerCallback, void* hideMousePointerCallback, void* fullscreenCallback, void* closeCallback, std::vector<mcpelauncher_hook_t> hooks) {
