@@ -559,16 +559,20 @@ static void fixBrokenScopeObject(void* handle) {
     // works by zeroing with +0x8 and +0xc = 4, zeroing only +0x10 is not enough as +0x8 is used as an array index
     if(!MinecraftVersion::isExactly(1, 26, 70, 3))
         return;
+    auto base = reinterpret_cast<uint8_t*>(linker::get_library_base(handle));
 #if defined(__aarch64__)
     constexpr size_t OBJECT_OFFSET = 0x140f0a50;
 #elif defined(__x86_64__)
-    constexpr size_t OBJECT_OFFSET = 0x18774360;
+    // The Chromebook build is a different binary, detected by the lea that loads the object
+    static const uint8_t CHROMEBOOK_LEA[] = {0x48, 0x8d, 0x35, 0x5d, 0x63, 0xc0, 0x0e};
+    bool chromebook = std::memcmp(base + 0x9d0c24c, CHROMEBOOK_LEA, sizeof(CHROMEBOOK_LEA)) == 0;
+    const size_t OBJECT_OFFSET = chromebook ? 0x189125b0 : 0x18774360;
 #else
 #error Unsupported architecture
 #endif
     constexpr size_t OBJECT_SIZE = 0x38;
     constexpr uint32_t EXPECTED_COUNTER = 4;
-    auto addr = reinterpret_cast<uint8_t*>(linker::get_library_base(handle) + OBJECT_OFFSET);
+    auto addr = base + OBJECT_OFFSET;
     uintptr_t container;
     std::memcpy(&container, addr + 0x10, sizeof(container));
     uint16_t top = container >> 48;
