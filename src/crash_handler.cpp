@@ -84,6 +84,22 @@ void CrashHandler::handleSignal(int signal, void *aptr) {
     _Exit(signal);
 }
 
+#if defined(__linux__) && defined(__x86_64__)
+// x86 register numbers to gregs indices
+static const int gregIndex[] = {REG_RAX, REG_RCX, REG_RDX, REG_RBX, REG_RSP, REG_RBP, REG_RSI, REG_RDI,
+                                REG_R8, REG_R9, REG_R10, REG_R11, REG_R12, REG_R13, REG_R14, REG_R15};
+
+// Decodes `mov disp8(%base), %dst` (REX.W 8B /r, mod 01, no SIB)
+static bool decodeLoad(const uint8_t* p, uint8_t disp, int& dst, int& base) {
+    uint8_t rex = p[0], modrm = p[2];
+    if((rex & 0xf8) != 0x48 || p[1] != 0x8b || (modrm & 0xc0) != 0x40 || (modrm & 7) == 4 || p[3] != disp)
+        return false;
+    dst = ((modrm >> 3) & 7) | ((rex & 4) << 1);
+    base = (modrm & 7) | ((rex & 1) << 3);
+    return true;
+}
+#endif
+
 void CrashHandler::handle_fault(int sig, void *si, void *ucp) {
 #ifdef __APPLE__
     ucontext_t *uc = (ucontext_t*)ucp;
@@ -118,6 +134,34 @@ void CrashHandler::handle_fault(int sig, void *si, void *ucp) {
         handleSignal(sig, (void**)uc->uc_stack.ss_sp);
     }
 #endif
+#elif defined(__linux__) && defined(__x86_64__)
+    auto& regs = ((ucontext_t*)ucp)->uc_mcontext.gregs;
+    auto pc = (uint8_t*)regs[REG_RIP];
+
+    // Known crash pattern on x86_64 26.70 just after startup, same cause as on arm64
+    // CAUSE 4D 8B 77 10                   mov    0x10(%r15), %r14
+    // ....
+    // PC    4D 8B 66 20                   mov    0x20(%r14), %r12
+    Dl_info info;
+    int dst, ptrReg, objReg;
+    if(sig == SIGSEGV && linker::dladdr(pc, &info) && decodeLoad(pc, 0x20, dst, ptrReg)) {
+        uint64_t ptr = regs[gregIndex[ptrReg]];
+        uint16_t top = ptr >> 48;
+        if(top != 0 && top != 0xffff) {
+            for(auto i = pc - 4; i >= pc - 40; i--) {
+                if(decodeLoad(i, 0x10, dst, objReg) && dst == ptrReg) {
+                    auto obj = (uint8_t*)regs[gregIndex[objReg]];
+                    if(*(uint64_t*)(obj + 0x10) != ptr)
+                        break;
+                    memset(obj, 0, 0x38);
+                    regs[REG_RIP] = (greg_t)i;
+                    return;
+                }
+            }
+        }
+    }
+
+    handleSignal(sig, si);
 #endif
 }
 
@@ -126,6 +170,9 @@ void CrashHandler::registerCrashHandler() {
     sigemptyset(&act.sa_mask);
 #if (defined(__x86_64__) || defined(__aarch64__)) && defined(__APPLE__)
     act.sa_sigaction = (void (*)(int, __siginfo *, void *)) handle_fault;
+    act.sa_flags = SA_SIGINFO;
+#elif defined(__linux__) && defined(__x86_64__)
+    act.sa_sigaction = (void (*)(int, siginfo_t *, void *)) handle_fault;
     act.sa_flags = SA_SIGINFO;
 #else
     act.sa_handler = (void (*)(int)) handleSignal;
