@@ -562,7 +562,17 @@ static void fixBrokenScopeObject(void* handle) {
 #if defined(__aarch64__)
     constexpr size_t OBJECT_OFFSET = 0x140f0a50;
 #elif defined(__x86_64__)
-    constexpr size_t OBJECT_OFFSET = 0x18774360;
+    size_t OBJECT_OFFSET = 0x18774360;
+    {
+        // The Chromebook x86_64 build (version code 1982607003) is a different binary:
+        // there the object is at 0x189125b0 (crash at 0x9d49770). Identify it by the
+        // `lea 0xec0635d(%rip),%rsi` at 0x9d0c24c that passes this object to the consumer.
+        constexpr size_t CHROMEBOOK_LEA_OFFSET = 0x9d0c24c;
+        static const uint8_t chromebookLea[] = {0x48, 0x8d, 0x35, 0x5d, 0x63, 0xc0, 0x0e};
+        auto lea = reinterpret_cast<const uint8_t*>(linker::get_library_base(handle) + CHROMEBOOK_LEA_OFFSET);
+        if(std::memcmp(lea, chromebookLea, sizeof(chromebookLea)) == 0)
+            OBJECT_OFFSET = 0x189125b0;
+    }
 #else
 #error Unsupported architecture
 #endif
