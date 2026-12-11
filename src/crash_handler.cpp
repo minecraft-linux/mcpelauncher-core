@@ -8,6 +8,7 @@
 #include <execinfo.h>
 #include <mcpelauncher/linker.h>
 #include <thread>
+#include <mcpelauncher/patch_utils.h>
 
 
 bool CrashHandler::hasCrashed = false;
@@ -83,9 +84,32 @@ void CrashHandler::handleSignal(int signal, void *aptr) {
     _Exit(signal);
 }
 
-#if defined(__x86_64__) && defined(__APPLE__)
-void CrashHandler::handle_fs_fault(int sig, void *si, void *ucp) {
+void CrashHandler::handle_fault(int sig, void *si, void *ucp) {
+#ifdef __APPLE__
     ucontext_t *uc = (ucontext_t*)ucp;
+#ifdef __aarch64__
+    unsigned char *p = (unsigned char *)uc->uc_mcontext->__ss.__pc;
+
+    // Known crash pattern on arm64 26.70 just before loading screen
+    // This is caused by encrypted random bytes in static data segment
+    // CAUSE B8 0A 40 F9                   ldr    x24, [x21, #0x10]
+    // ....
+    // PC    16 23 42 A9                   ldp    x22, x8, [x24, #0x20]
+    auto result = PatchUtils::patternSearch("?? 0A 40 F9", (size_t)p - 40, 40);
+    if(result && PatchUtils::patternSearch("?? ?? 42 A9", (size_t)p, 4)) {
+        auto instr = *(uint32_t*)result;
+        // Extract Rn (bits [9:5]) -> e.g., 21 for x21
+        uint8_t base_reg_num = (instr >> 5) & 0x1F;
+        if (base_reg_num <= 30) {
+            auto val = (void*)uc->uc_mcontext->__ss.__x[base_reg_num];
+            memset(val, 0, 64);
+            uc->uc_mcontext->__ss.__pc = (uintptr_t)result;
+            return;
+        }
+    }
+
+    handleSignal(sig, (void**)uc->uc_stack.ss_sp);
+#elif defined(__x86_64__)
     unsigned char *p = (unsigned char *)uc->uc_mcontext->__ss.__rip;
     if (p && *p == 0x64) {
         *p = 0x65;
@@ -93,14 +117,15 @@ void CrashHandler::handle_fs_fault(int sig, void *si, void *ucp) {
     } else {
         handleSignal(sig, (void**)uc->uc_stack.ss_sp);
     }
-}
 #endif
+#endif
+}
 
 void CrashHandler::registerCrashHandler() {
     struct sigaction act;
     sigemptyset(&act.sa_mask);
-#if defined(__x86_64__) && defined(__APPLE__)
-    act.sa_sigaction = (void (*)(int, __siginfo *, void *)) handle_fs_fault;
+#if (defined(__x86_64__) || defined(__aarch64__)) && defined(__APPLE__)
+    act.sa_sigaction = (void (*)(int, __siginfo *, void *)) handle_fault;
     act.sa_flags = SA_SIGINFO;
 #else
     act.sa_handler = (void (*)(int)) handleSignal;

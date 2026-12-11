@@ -552,6 +552,7 @@ void MinecraftUtils::setupApi() {
 std::unordered_map<std::string, MinecraftUtils::HookEntry> MinecraftUtils::preinitHooks;
 
 static void fixBrokenScopeObject(void* handle) {
+#if defined(__x86_64__) || (defined(__linux__) && defined(__aarch64__))
     // Workaround for Minecraft 1.26.70.3
     // A static profiling scope object in RW data ships garbage from +0x8 on
     // and nothing constructs it the consumer then dereferences [obj + 0x10] and crashes (x86_64 0x9d8e580)
@@ -563,7 +564,7 @@ static void fixBrokenScopeObject(void* handle) {
 #elif defined(__x86_64__)
     constexpr size_t OBJECT_OFFSET = 0x18774360;
 #else
-    return;
+#error Unsupported architecture
 #endif
     constexpr size_t OBJECT_SIZE = 0x38;
     constexpr uint32_t EXPECTED_COUNTER = 4;
@@ -576,6 +577,7 @@ static void fixBrokenScopeObject(void* handle) {
     std::memset(addr, 0, OBJECT_SIZE);
     std::memcpy(addr + 0x8, &EXPECTED_COUNTER, sizeof(EXPECTED_COUNTER));
     std::memcpy(addr + 0xc, &EXPECTED_COUNTER, sizeof(EXPECTED_COUNTER));
+#endif
 }
 
 void* MinecraftUtils::loadMinecraftLib(void* showMousePointerCallback, void* hideMousePointerCallback, void* fullscreenCallback, void* closeCallback, std::vector<mcpelauncher_hook_t> hooks) {

@@ -6,9 +6,7 @@ private:
     static bool hasCrashed;
 
     static void handleSignal(int signal, void* aptr);
-#if defined(__x86_64__) && defined(__APPLE__)
-    static void handle_fs_fault(int sig, void *si, void *ucp);
-#endif
+    static void handle_fault(int sig, void *si, void *ucp);
 public:
     static void registerCrashHandler();
 

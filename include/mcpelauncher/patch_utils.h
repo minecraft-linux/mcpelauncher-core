@@ -37,6 +37,8 @@ public:
 
     static void *patternSearch(void *handle, const char *pattern);
 
+    static void *patternSearch(const char *pattern, size_t offset, size_t length);
+
     static void patchCallInstruction(void* patchOff, void* func, bool jump);
 
     static size_t getVtableSize(void** vtable);

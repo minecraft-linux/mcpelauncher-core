@@ -8,7 +8,7 @@
 
 const char* PatchUtils::TAG = "Patch";
 
-void *PatchUtils::patternSearch(void *handle, const char *pattern) {
+void *PatchUtils::patternSearch(const char *pattern, size_t base, size_t size) {
     std::vector<unsigned char> patternRaw;
     std::vector<unsigned char> patternMask;
     while (pattern[0] && pattern[1]) {
@@ -26,9 +26,7 @@ void *PatchUtils::patternSearch(void *handle, const char *pattern) {
         pattern += 2;
     }
 
-    size_t base, size;
-    linker::get_library_code_region(handle, base, size);
-    for (size_t i = size - patternRaw.size(); i > 0; --i) {
+    for (size_t i = size - patternRaw.size(); i != (size_t) -1; --i) {
         for (size_t j = 0; j < patternRaw.size(); j++) {
             if (patternRaw[j] != (((unsigned char *) base)[i + j] & patternMask[j]))
                 goto skip;
@@ -37,6 +35,12 @@ void *PatchUtils::patternSearch(void *handle, const char *pattern) {
         skip: ;
     }
     return nullptr;
+}
+
+void *PatchUtils::patternSearch(void *handle, const char *pattern) {
+    size_t base, size;
+    linker::get_library_code_region(handle, base, size);
+    return patternSearch(pattern, base, size);
 }
 
 void PatchUtils::patchCallInstruction(void* patchOff, void* func, bool jump) {
