@@ -192,7 +192,7 @@ void CrashHandler::handle_fault(int sig, void *si, void *ucp) {
 void CrashHandler::registerCrashHandler() {
     struct sigaction act;
     sigemptyset(&act.sa_mask);
-#if (defined(__x86_64__) || defined(__aarch64__)) && defined(__APPLE__) || defined(__linux__) && defined(__x86_64__)
+#if (defined(__x86_64__) || defined(__aarch64__)) && (defined(__APPLE__) || defined(__linux__))
     act.sa_sigaction = (decltype(act.sa_sigaction)) handle_fault;
     act.sa_flags = SA_SIGINFO;
 #else
