@@ -552,7 +552,7 @@ void MinecraftUtils::setupApi() {
 std::unordered_map<std::string, MinecraftUtils::HookEntry> MinecraftUtils::preinitHooks;
 
 static void fixBrokenScopeObject(void* handle) {
-#if defined(__x86_64__) || (defined(__linux__) && defined(__aarch64__))
+#if (!defined(__linux__) && defined(__x86_64__)) || (!defined(__APPLE__) && defined(__aarch64__))
     // Workaround for Minecraft 1.26.70.3
     // A static profiling scope object in RW data ships garbage from +0x8 on
     // and nothing constructs it the consumer then dereferences [obj + 0x10] and crashes (x86_64 0x9d8e580)

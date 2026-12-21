@@ -84,30 +84,47 @@ void CrashHandler::handleSignal(int signal, void *aptr) {
     _Exit(signal);
 }
 
+#if defined(__linux__) && defined(__x86_64__)
+// x86 register numbers to gregs indices
+static const int gregIndex[] = {REG_RAX, REG_RCX, REG_RDX, REG_RBX, REG_RSP, REG_RBP, REG_RSI, REG_RDI,
+                                REG_R8, REG_R9, REG_R10, REG_R11, REG_R12, REG_R13, REG_R14, REG_R15};
+
+// Decodes `mov disp8(%base), %dst` (REX.W 8B /r, mod 01, no SIB)
+static bool decodeLoad(const uint8_t* p, uint8_t disp, int& dst, int& base) {
+    uint8_t rex = p[0], modrm = p[2];
+    if((rex & 0xf8) != 0x48 || p[1] != 0x8b || (modrm & 0xc0) != 0x40 || (modrm & 7) == 4 || p[3] != disp)
+        return false;
+    dst = ((modrm >> 3) & 7) | ((rex & 4) << 1);
+    base = (modrm & 7) | ((rex & 1) << 3);
+    return true;
+}
+#endif
+
 void CrashHandler::handle_fault(int sig, void *si, void *ucp) {
 #ifdef __APPLE__
     ucontext_t *uc = (ucontext_t*)ucp;
 #ifdef __aarch64__
-    unsigned char *p = (unsigned char *)uc->uc_mcontext->__ss.__pc;
+    if(sig == SIGSEGV) {
+        unsigned char *p = (unsigned char *)uc->uc_mcontext->__ss.__pc;
 
-    // Known crash pattern on arm64 26.70 just before loading screen
-    // This is caused by encrypted random bytes in static data segment
-    // CAUSE B8 0A 40 F9                   ldr    x24, [x21, #0x10]
-    // ....
-    // PC    16 23 42 A9                   ldp    x22, x8, [x24, #0x20]
-    auto result = PatchUtils::patternSearch("?? 0A 40 F9", (size_t)p - 40, 40);
-    if(result && PatchUtils::patternSearch("?? ?? 42 A9", (size_t)p, 4)) {
-        auto instr = *(uint32_t*)result;
-        // Extract Rn (bits [9:5]) -> e.g., 21 for x21
-        uint8_t base_reg_num = (instr >> 5) & 0x1F;
-        if (base_reg_num <= 30) {
-            auto val = (void*)uc->uc_mcontext->__ss.__x[base_reg_num];
-            memset(val, 0, 64);
-            uc->uc_mcontext->__ss.__pc = (uintptr_t)result;
-            return;
+        // Known crash pattern on arm64 26.70 just before loading screen
+        // This is caused by encrypted random bytes in static data segment
+        // CAUSE B8 0A 40 F9                   ldr    x24, [x21, #0x10]
+        // ....
+        // PC    16 23 42 A9                   ldp    x22, x8, [x24, #0x20]
+        auto result = PatchUtils::patternSearch("?? 0A 40 F9", (size_t)p - 40, 40);
+        if(result && PatchUtils::patternSearch("?? ?? 42 A9", (size_t)p, 4)) {
+            auto instr = *(uint32_t*)result;
+            // Extract Rn (bits [9:5]) -> e.g., 21 for x21
+            uint8_t base_reg_num = (instr >> 5) & 0x1F;
+            if (base_reg_num <= 30) {
+                auto val = (void*)uc->uc_mcontext->__ss.__x[base_reg_num];
+                memset(val, 0, 64);
+                uc->uc_mcontext->__ss.__pc = (uintptr_t)result;
+                return;
+            }
         }
     }
-
     handleSignal(sig, (void**)uc->uc_stack.ss_sp);
 #elif defined(__x86_64__)
     unsigned char *p = (unsigned char *)uc->uc_mcontext->__ss.__rip;
@@ -118,14 +135,43 @@ void CrashHandler::handle_fault(int sig, void *si, void *ucp) {
         handleSignal(sig, (void**)uc->uc_stack.ss_sp);
     }
 #endif
+#elif defined(__linux__) && defined(__x86_64__)
+    auto& regs = ((ucontext_t*)ucp)->uc_mcontext.gregs;
+    auto rsp = (uint8_t*)regs[REG_RSP];
+    if(sig == SIGSEGV) {
+        auto pc = (uint8_t*)regs[REG_RIP];
+
+        // Known crash pattern on x86_64 26.70 just before loading screen
+        // This is caused by encrypted random bytes in static data segment
+        // CAUSE 4D 8B 77 10                   mov    0x10(%r15), %r14
+        // ....
+        // PC    4D 8B 66 20                   mov    0x20(%r14), %r12
+        Dl_info info;
+        int dst, ptrReg, objReg;
+        if(linker::dladdr(pc, &info) && decodeLoad(pc, 0x20, dst, ptrReg) && ptrReg >= 0 && ptrReg <= sizeof(gregIndex)) {
+            uint64_t ptr = regs[gregIndex[ptrReg]];
+            for(auto i = pc - 4; i >= pc - 40; i--) {
+                if(decodeLoad(i, 0x10, dst, objReg) && dst == ptrReg && objReg >= 0 && objReg <= sizeof(gregIndex)) {
+                    auto obj = (uint8_t*)regs[gregIndex[objReg]];
+                    if(*(uint64_t*)(obj + 0x10) != ptr) {
+                        break;
+                    }
+                    memset(obj, 0, 64);
+                    regs[REG_RIP] = (greg_t)i;
+                    return;
+                }
+            }
+        }
+    }
+    handleSignal(sig, rsp);
 #endif
 }
 
 void CrashHandler::registerCrashHandler() {
     struct sigaction act;
     sigemptyset(&act.sa_mask);
-#if (defined(__x86_64__) || defined(__aarch64__)) && defined(__APPLE__)
-    act.sa_sigaction = (void (*)(int, __siginfo *, void *)) handle_fault;
+#if (defined(__x86_64__) || defined(__aarch64__)) && defined(__APPLE__) || defined(__linux__) && defined(__x86_64__)
+    act.sa_sigaction = (decltype(act.sa_sigaction)) handle_fault;
     act.sa_flags = SA_SIGINFO;
 #else
     act.sa_handler = (void (*)(int)) handleSignal;
