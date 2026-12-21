@@ -164,6 +164,28 @@ void CrashHandler::handle_fault(int sig, void *si, void *ucp) {
         }
     }
     handleSignal(sig, rsp);
+#elif defined(__linux__) && defined(__aarch64__)
+    ucontext_t *uc = (ucontext_t*)ucp;
+    if (sig == SIGSEGV) {
+        unsigned char *p = (unsigned char *)uc->uc_mcontext.pc;
+
+        // Known crash pattern on arm64 26.70 just before loading screen
+        // CAUSE B8 0A 40 F9                   ldr    x24, [x21, #0x10]
+        // PC    16 23 42 A9                   ldp    x22, x8, [x24, #0x20]
+        auto result = PatchUtils::patternSearch("?? 0A 40 F9", (size_t)p - 40, 40);
+        if (result && PatchUtils::patternSearch("?? ?? 42 A9", (size_t)p, 4)) {
+            auto instr = *(uint32_t*)result;
+            // Extract Rn (bits [9:5]) -> e.g., 21 for x21
+            uint8_t base_reg_num = (instr >> 5) & 0x1F;
+            if (base_reg_num <= 30) {
+                auto val = (void*)uc->uc_mcontext.regs[base_reg_num];
+                memset(val, 0, 64);
+                uc->uc_mcontext.pc = (uintptr_t)result;
+                return;
+            }
+        }
+    }
+    handleSignal(sig, (void**)uc->uc_stack.ss_sp);
 #endif
 }
 
